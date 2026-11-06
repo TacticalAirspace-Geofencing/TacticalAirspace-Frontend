@@ -1,0 +1,14 @@
+# Python geçici dosyaları
+__pycache__/
+*.pyc
+
+# Sanal Python ortamları
+venv/
+.venv/
+
+# Gizli bilgiler
+.env
+.streamlit/secrets.toml
+
+# Spyder proje ayarları
+.spyproject/
