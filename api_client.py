@@ -56,3 +56,22 @@ def get_current_user(token: str):
         timeout=15
     )
     return response
+
+def get_alerts(token: str, status: str | None = None):
+    url = f"{BASE_URL}/alerts/"
+    headers = {
+        "Authorization": f"Bearer {token}"
+    }
+    params = {}
+    if status and status in ("ACTIVE", "PASSIVE"):
+        params["status"] = status
+
+    try:
+        response = requests.get(url, headers=headers, params=params, timeout=10)
+        if response.status_code == 200:
+            return True, response.json()
+        else:
+            detail = response.json().get("detail", "Alarmlar alınamadı.")
+            return False, detail
+    except Exception as e:
+        return False, f"Bağlantı hatası: {e}"
