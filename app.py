@@ -3,6 +3,7 @@
 import streamlit as st
 import requests
 from aircraft_page import aircraft_page
+from alerts_page import show_alerts_page
 from api_client import register_user, login_user, get_current_user
 
 st.set_page_config(
@@ -146,4 +147,10 @@ elif st.session_state.page == "aircraft":
             st.session_state.page = "login"
             st.rerun()
 
-    aircraft_page()
+    tab_aircraft, tab_alerts = st.tabs(["✈️ Aircraft Tracking", "🚨 Alert Sessions"])
+
+    with tab_aircraft:
+        aircraft_page()
+
+    with tab_alerts:
+        show_alerts_page()
