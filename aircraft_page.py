@@ -78,7 +78,9 @@ def aircraft_page():
 
             try:
                 # Backend'e GET /airplanes/live isteği gönder.
-                airplanes = get_airplanes()
+                token = st.session_state.get("access_token")
+                airplanes = get_airplanes(token)
+
 
                 # Gelen verileri tablo formatına dönüştür.
                 df = pd.DataFrame(airplanes)
