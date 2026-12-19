@@ -1,7 +1,7 @@
 import requests
 
-# Backend servisinin bilgisayarımızdaki adresi
-BASE_URL = "http://127.0.0.1:8000"
+# Backend servisinin Railway üzerindeki canlı adresi
+BASE_URL = "https://tacticalairspace-backend-production.up.railway.app"
 
 
 def get_airplanes(token: str = None):
