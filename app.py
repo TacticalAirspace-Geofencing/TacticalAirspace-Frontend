@@ -8,8 +8,19 @@ from api_client import register_user, login_user, get_current_user
 st.set_page_config(
     page_title="TacticalAirspace-Geofencing",
     page_icon="✈️",
-    layout="wide"
+    layout="wide",
 )
+
+
+def get_error_detail(response: requests.Response, fallback: str) -> str:
+    try:
+        data = response.json()
+        if isinstance(data, dict):
+            return str(data.get("detail", fallback))
+    except ValueError:
+        pass
+    return f"{fallback} (HTTP {response.status_code})"
+
 
 # ============================================================
 # SESSION STATE YÖNETİMİ
@@ -49,19 +60,22 @@ def login_page():
                     token = token_data["access_token"]
                     st.session_state.access_token = token
 
-                    # Giriş yapan kullanıcının profil bilgilerini çek
-                    me_res = get_current_user(token)
-                    if me_res.status_code == 200:
-                        st.session_state.user_info = me_res.json()
+                    try:
+                        me_res = get_current_user(token)
+                        if me_res.status_code == 200:
+                            st.session_state.user_info = me_res.json()
+                    except requests.RequestException:
+                        st.session_state.user_info = None
 
                     st.success("Login successful! Redirecting...")
                     st.session_state.page = "aircraft"
                     st.rerun()
                 else:
-                    error_detail = response.json().get("detail", "Login failed.")
-                    st.error(error_detail)
+                    st.error(get_error_detail(response, "Login failed."))
+            except requests.exceptions.ReadTimeout:
+                st.error("Backend zaman aşımına uğradı. Birkaç saniye sonra tekrar dene.")
             except requests.exceptions.ConnectionError:
-                st.error("Cannot connect to backend server. Make sure FastAPI is running on port 8000.")
+                st.error("Railway backend sunucusuna bağlanılamıyor. Servis durumunu ve BASE_URL adresini kontrol et.")
             except Exception as e:
                 st.error(f"An error occurred: {e}")
 
@@ -102,10 +116,11 @@ def register_page():
                     st.session_state.page = "login"
                     st.rerun()
                 else:
-                    error_detail = response.json().get("detail", "Registration failed.")
-                    st.error(f"Registration error: {error_detail}")
+                    st.error(f"Registration error: {get_error_detail(response, 'Registration failed.')}")
+            except requests.exceptions.ReadTimeout:
+                st.error("Backend zaman aşımına uğradı. Birkaç saniye sonra tekrar dene.")
             except requests.exceptions.ConnectionError:
-                st.error("Cannot connect to backend server. Make sure FastAPI is running on port 8000.")
+                st.error("Railway backend sunucusuna bağlanılamıyor. Servis durumunu ve BASE_URL adresini kontrol et.")
             except Exception as e:
                 st.error(f"An error occurred: {e}")
 
@@ -127,7 +142,6 @@ elif st.session_state.page == "register":
     register_page()
 
 elif st.session_state.page == "aircraft":
-    # Oturum açılmamışsa login ekranına geri gönder
     if not st.session_state.access_token:
         st.session_state.page = "login"
         st.rerun()
@@ -143,6 +157,8 @@ elif st.session_state.page == "aircraft":
             st.session_state.tracking_active = False
             st.session_state.access_token = None
             st.session_state.user_info = None
+            for key in ("aircraft_df", "last_update", "mock_mode"):
+                st.session_state.pop(key, None)
             st.session_state.page = "login"
             st.rerun()
 
