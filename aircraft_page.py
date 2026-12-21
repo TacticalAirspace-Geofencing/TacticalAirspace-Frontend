@@ -1,9 +1,44 @@
 import pandas as pd
 import pydeck as pdk
 import streamlit as st
+import io
+import math
+import struct
+import wave
 
 from api_client import get_airplanes, get_alerts, get_geofences
 
+#SES İÇİN
+@st.cache_data
+def _generate_alert_beep(critical: bool = False) -> bytes:
+    sample_rate = 22050
+    tones = (
+        [(980.0, 0.14), (0.0, 0.06), (1240.0, 0.18)]  # CRITICAL: çift tiz bip
+        if critical
+        else [(720.0, 0.18)]                          # Diğer: tek bip
+    )
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        frames = bytearray()
+        for freq, duration in tones:
+            total_samples = int(sample_rate * duration)
+            fade = min(int(sample_rate * 0.01), total_samples // 2)
+            for i in range(total_samples):
+                if freq == 0.0:
+                    sample = 0.0
+                else:
+                    env = 1.0
+                    if i < fade:
+                        env = i / fade
+                    elif i > total_samples - fade:
+                        env = (total_samples - i) / fade
+                    sample = math.sin(2.0 * math.pi * freq * (i / sample_rate)) * env * 0.35
+                frames.extend(struct.pack("<h", int(sample * 32767)))
+        wf.writeframes(bytes(frames))
+    return buf.getvalue()
 
 def _zone_colors(clearance_level: int):
     level = int(clearance_level or 0)
