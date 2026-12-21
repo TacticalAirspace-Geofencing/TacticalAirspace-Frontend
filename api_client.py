@@ -57,3 +57,44 @@ def get_current_user(token: str):
         headers=headers,
         timeout=REQUEST_TIMEOUT,
     )
+
+def get_geofences(token: str):
+    if not token:
+        return []
+    try:
+        response = requests.get(
+            f"{BASE_URL}/geofences/",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=REQUEST_TIMEOUT,
+        )
+        if response.status_code == 200:
+            data = response.json()
+            return data if isinstance(data, list) else []
+        print(f"[API] /geofences/ hata: {response.status_code} | {response.text[:150]}")
+        return []
+    except Exception as e:
+        print(f"[API] /geofences/ istek hatası: {e}")
+        return []
+
+
+def get_alerts(token: str, status: str | None = None):
+    if not token:
+        return []
+    params = {}
+    if status in ("ACTIVE", "PASSIVE"):
+        params["status"] = status
+    try:
+        response = requests.get(
+            f"{BASE_URL}/alerts/",
+            headers={"Authorization": f"Bearer {token}"},
+            params=params,
+            timeout=REQUEST_TIMEOUT,
+        )
+        if response.status_code == 200:
+            data = response.json()
+            return data if isinstance(data, list) else []
+        print(f"[API] /alerts/ hata: {response.status_code} | {response.text[:150]}")
+        return []
+    except Exception as e:
+        print(f"[API] /alerts/ istek hatası: {e}")
+        return []
