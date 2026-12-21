@@ -1,166 +1,372 @@
-import streamlit as st
 import pandas as pd
-import requests
-from datetime import datetime
+import pydeck as pdk
+import streamlit as st
 
-from api_client import get_airplanes
+from api_client import get_airplanes, get_alerts, get_geofences
 
 
-# ==========================================
-# AIRCRAFT TRACKING PAGE
-# ==========================================
+def _zone_colors(clearance_level: int):
+    level = int(clearance_level or 0)
+    if level >= 3:
+        return [220, 38, 38, 70], [239, 68, 68, 220]   # CRITICAL / kırmızı
+    if level == 2:
+        return [234, 88, 12, 60], [249, 115, 22, 220]   # HIGH / turuncu
+    return [202, 138, 4, 55], [250, 204, 21, 220]       # MEDIUM / sarı
 
-def aircraft_page():
-    st.title("Tactical Airspace - Aircraft Tracking")
-    st.write("Live aircraft tracking system")
 
-    if "tracking_active" not in st.session_state:
-        st.session_state.tracking_active = False
+def _plane_style(status: str):
+    if status == "VIOLATION":
+        return [255, 45, 45, 245], 12000
+    if status == "RISK":
+        return [255, 165, 0, 235], 9000
+    return [34, 197, 94, 215], 6000
 
-    if "aircraft_df" not in st.session_state:
-        st.session_state.aircraft_df = pd.DataFrame()
 
-    if "last_update" not in st.session_state:
-        st.session_state.last_update = None
+def _severity_badge(severity: str | None) -> str:
+    mapping = {
+        "CRITICAL": "🔴 CRITICAL",
+        "HIGH": "🟠 HIGH",
+        "MEDIUM": "🟡 MEDIUM",
+        "WARNING": "⚠️ WARNING",
+    }
+    return mapping.get(severity or "", "—")
 
-    if "mock_mode" not in st.session_state:
-        st.session_state.mock_mode = False
 
-    # ======================================
-    # SIMULATION TOGGLE & START / STOP
-    # ======================================
+def _status_badge(status: str | None) -> str:
+    mapping = {
+        "ACTIVE": "🚨 ACTIVE",
+        "PASSIVE": "⚪ PASSIVE",
+        "VIOLATION": "🔴 VIOLATION",
+        "RISK": "🟠 RISK",
+        "SAFE": "🟢 SAFE",
+    }
+    return mapping.get(status or "", status or "—")
 
-    st.toggle(
-        "Simulation Mode (mock=true — Test Uçaklarını Ekle)",
-        key="mock_mode",
+
+def _format_ts(series: pd.Series) -> pd.Series:
+    dt = pd.to_datetime(series, errors="coerce")
+    return dt.dt.strftime("%Y-%m-%d %H:%M:%S").fillna("—")
+
+
+def _load_geofences(token: str, force: bool = False):
+    cached_token = st.session_state.get("geofences_cache_token")
+    if force or cached_token != token or "geofences_cache" not in st.session_state:
+        st.session_state["geofences_cache"] = get_geofences(token)
+        st.session_state["geofences_cache_token"] = token
+    return st.session_state["geofences_cache"]
+
+
+def _build_map(airplanes: list, geofences: list) -> pdk.Deck:
+    polygon_rows = []
+    for gf in geofences:
+        geom = gf.get("geometry") or {}
+        if geom.get("type") != "Polygon":
+            continue
+        coords = geom.get("coordinates") or []
+        if not coords or len(coords[0]) < 3:
+            continue
+
+        outer_ring = [[float(pt[0]), float(pt[1])] for pt in coords[0]]
+        clearance = int(gf.get("required_clearance_level") or 0)
+        fill_color, line_color = _zone_colors(clearance)
+        min_alt = int(gf.get("min_altitude") or 0)
+        max_alt = int(gf.get("max_altitude") or 0)
+
+        polygon_rows.append({
+            "polygon": outer_ring,
+            "fill_color": fill_color,
+            "line_color": line_color,
+            "title": gf.get("name", "Restricted Zone"),
+            "line1": f"Type: {gf.get('zone_type', 'N/A')}",
+            "line2": f"Altitude: {min_alt}–{max_alt} m",
+            "line3": f"Clearance Level: {clearance}",
+        })
+
+    plane_rows = []
+    label_rows = []
+    for ac in airplanes:
+        lat = ac.get("latitude")
+        lon = ac.get("longitude")
+        if lat is None or lon is None:
+            continue
+
+        status = ac.get("status") or "SAFE"
+        color, radius = _plane_style(status)
+        callsign = (ac.get("callsign") or "N/A").strip()
+        icao24 = ac.get("icao24") or ""
+        alt = float(ac.get("altitude") or 0.0)
+        vel = float(ac.get("velocity") or 0.0)
+        zone_name = ac.get("violated_zone_name")
+        severity = ac.get("severity")
+
+        line3 = f"Severity: {severity}" if severity else "Zone: Clear"
+        if zone_name:
+            line3 = f"Zone: {zone_name} ({severity or status})"
+
+        plane_rows.append({
+            "longitude": float(lon),
+            "latitude": float(lat),
+            "color": color,
+            "radius": radius,
+            "title": f"{callsign} ({icao24})",
+            "line1": f"Status: {status}",
+            "line2": f"Alt: {alt:.0f} m | Vel: {vel:.1f} m/s",
+            "line3": line3,
+        })
+
+        if status in ("VIOLATION", "RISK"):
+            label_rows.append({
+                "longitude": float(lon),
+                "latitude": float(lat),
+                "text": callsign,
+                "color": [255, 255, 255, 240],
+            })
+
+    layers = []
+    if polygon_rows:
+        layers.append(
+            pdk.Layer(
+                "PolygonLayer",
+                data=polygon_rows,
+                get_polygon="polygon",
+                get_fill_color="fill_color",
+                get_line_color="line_color",
+                line_width_min_pixels=2,
+                filled=True,
+                stroked=True,
+                pickable=True,
+                auto_highlight=True,
+            )
+        )
+
+    if plane_rows:
+        layers.append(
+            pdk.Layer(
+                "ScatterplotLayer",
+                data=plane_rows,
+                get_position="[longitude, latitude]",
+                get_fill_color="color",
+                get_line_color="[255, 255, 255, 210]",
+                get_radius="radius",
+                radius_min_pixels=5,
+                radius_max_pixels=14,
+                line_width_min_pixels=1,
+                stroked=True,
+                pickable=True,
+            )
+        )
+
+    if label_rows:
+        layers.append(
+            pdk.Layer(
+                "TextLayer",
+                data=label_rows,
+                get_position="[longitude, latitude]",
+                get_text="text",
+                get_color="color",
+                get_size=12,
+                get_alignment_baseline="'bottom'",
+                get_pixel_offset=[0, -10],
+                pickable=False,
+            )
+        )
+
+    view_state = pdk.ViewState(
+        latitude=39.0,
+        longitude=35.2,
+        zoom=5.1,
+        pitch=0,
     )
 
-    col1, col2 = st.columns(2)
+    tooltip = {
+        "html": "<b>{title}</b><br/>{line1}<br/>{line2}<br/>{line3}",
+        "style": {
+            "backgroundColor": "#111827",
+            "color": "#F9FAFB",
+            "fontSize": "12px",
+            "padding": "8px",
+            "borderRadius": "6px",
+        },
+    }
 
-    with col1:
-        if st.button(
-            "▶ START",
-            type="primary",
-            disabled=st.session_state.tracking_active,
-            use_container_width=True,
-        ):
-            st.session_state.tracking_active = True
-            st.rerun()
+    return pdk.Deck(
+        layers=layers,
+        initial_view_state=view_state,
+        map_style=None,
+        tooltip=tooltip,
+    )
 
-    with col2:
-        if st.button(
-            "■ STOP",
-            disabled=not st.session_state.tracking_active,
-            use_container_width=True,
-        ):
-            st.session_state.tracking_active = False
-            st.rerun()
 
-    if st.session_state.tracking_active:
-        mode_label = "Simulation + Live" if st.session_state.mock_mode else "Live Only"
-        st.success(f"Tracking Active ({mode_label}) - Updating every 10 seconds")
-    else:
-        st.info("Tracking Stopped")
+@st.fragment(run_every=10)
+def _render_live_dashboard(token: str, mock_mode: bool):
+    geofences = _load_geofences(token)
+    airplanes = get_airplanes(token, mock=mock_mode)
+    all_alerts = get_alerts(token)
 
-    refresh_interval = "10s" if st.session_state.tracking_active else None
+    zone_name_map = {gf.get("id"): gf.get("name", f"Zone #{gf.get('id')}") for gf in geofences}
+    active_alerts = [a for a in all_alerts if a.get("status") == "ACTIVE"]
+    critical_active = [a for a in active_alerts if a.get("severity") == "CRITICAL"]
 
-    # ======================================
-    # AIRCRAFT MAP
-    # ======================================
+    # Üst alarm bandı
+    if critical_active:
+        st.error(
+            f"🚨 {len(active_alerts)} ACTIVE violation session(s) — "
+            f"{len(critical_active)} CRITICAL!"
+        )
+    elif active_alerts:
+        st.warning(f"⚠️ {len(active_alerts)} ACTIVE violation session(s) detected.")
 
-    @st.fragment(run_every=refresh_interval)
-    def show_aircraft():
-        if st.session_state.tracking_active:
-            try:
-                token = st.session_state.get("access_token")
-                airplanes = get_airplanes(token, mock=st.session_state.mock_mode)
+    tab_radar, tab_alerts, tab_zones = st.tabs(
+        ["🗺️ Live Radar", "🚨 Alerts", "🛡️ Restricted Zones"]
+    )
 
-                df = pd.DataFrame(airplanes)
-
-                if not df.empty and {"latitude", "longitude"}.issubset(df.columns):
-                    df["latitude"] = pd.to_numeric(df["latitude"], errors="coerce")
-                    df["longitude"] = pd.to_numeric(df["longitude"], errors="coerce")
-                    df = df.dropna(subset=["latitude", "longitude"])
-                    df = df[
-                        df["latitude"].between(-90, 90)
-                        & df["longitude"].between(-180, 180)
-                    ].copy()
-                else:
-                    df = pd.DataFrame()
-
-                st.session_state.aircraft_df = df
-                st.session_state.last_update = datetime.now().strftime("%H:%M:%S")
-
-            except requests.exceptions.HTTPError as error:
-                status_code = error.response.status_code if error.response is not None else None
-                if status_code == 401:
-                    st.error("Session expired. Redirecting to login...")
-                    st.session_state.tracking_active = False
-                    st.session_state.access_token = None
-                    st.session_state.user_info = None
-                    for key in ("aircraft_df", "last_update", "mock_mode"):
-                        st.session_state.pop(key, None)
-                    st.session_state.page = "login"
-                    st.rerun(scope="app")
-                st.warning(f"API HTTP Error ({status_code}): {error}")
-
-            except requests.exceptions.ReadTimeout:
-                st.warning(
-                    "Backend zaman aşımına uğradı (25 sn). Railway uyandırılıyor veya OpenSky yanıt vermiyor olabilir."
-                )
-
-            except (requests.RequestException, ValueError, KeyError, TypeError) as error:
-                st.warning(f"API Error: {error}")
-
-        df = st.session_state.aircraft_df
-
-        if df.empty:
-            if st.session_state.tracking_active and not st.session_state.mock_mode:
-                st.warning(
-                    "Canlı API şu an 0 uçak döndürdü (OpenSky hız sınırı/timeout olabilir). "
-                    "Test için yukarıdaki Simulation Mode anahtarını açabilirsin."
-                )
-            else:
-                st.info("No aircraft data available.")
-            return
-
-        # Metrikler
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Aircraft Count", len(df))
-        if "status" in df.columns:
-            m2.metric("Violations", int((df["status"] == "VIOLATION").sum()))
-            m3.metric("Risk (Buffer)", int((df["status"] == "RISK").sum()))
-
-        if st.session_state.last_update:
-            st.caption("Last update: " + st.session_state.last_update)
-
-        # Harita (orijinal df tablosunu bozmamak için kopya üzerinden renklendirme)
-        map_df = df.copy()
-        if "status" in map_df.columns:
-            color_map = {
-                "VIOLATION": "#FF2B2B",
-                "RISK": "#FFA500",
-                "SAFE": "#00C853",
-            }
-            map_df["color"] = map_df["status"].map(color_map).fillna("#00C853")
-            st.map(
-                map_df,
-                latitude="latitude",
-                longitude="longitude",
-                color="color",
-                zoom=5,
-                size=30,
+    with tab_radar:
+        if not airplanes:
+            st.warning(
+                "Canlı API şu an 0 uçak döndürdü (OpenSky hız sınırı/timeout olabilir). "
+                "Test için yukarıdaki Simulation Mode anahtarını açabilirsin."
             )
+
+        violations = sum(1 for a in airplanes if a.get("status") == "VIOLATION")
+        risks = sum(1 for a in airplanes if a.get("status") == "RISK")
+        safe = sum(1 for a in airplanes if a.get("status") == "SAFE")
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Total Aircraft", len(airplanes))
+        c2.metric("Violations", violations)
+        c3.metric("Risk (Buffer)", risks)
+        c4.metric("Safe / Zones", f"{safe} / {len(geofences)}")
+
+        deck = _build_map(airplanes, geofences)
+        st.pydeck_chart(deck, use_container_width=True)
+        st.caption(
+            "Zones: 🔴 Level 3+  |  🟠 Level 2  |  🟡 Level 1  •  "
+            "Aircraft: 🔴 VIOLATION  |  🟠 RISK  |  🟢 SAFE"
+        )
+
+        if airplanes:
+            df = pd.DataFrame(airplanes)
+            df["status"] = df["status"].apply(_status_badge)
+            df["severity"] = df["severity"].apply(_severity_badge)
+            cols = [
+                "callsign",
+                "icao24",
+                "status",
+                "severity",
+                "violated_zone_name",
+                "altitude",
+                "velocity",
+                "heading",
+                "latitude",
+                "longitude",
+            ]
+            display_cols = [c for c in cols if c in df.columns]
+            st.dataframe(df[display_cols], use_container_width=True, hide_index=True)
+
+    with tab_alerts:
+        a1, a2, a3 = st.columns(3)
+        passive_count = sum(1 for a in all_alerts if a.get("status") == "PASSIVE")
+        a1.metric("Active Alerts", len(active_alerts))
+        a2.metric("Critical Active", len(critical_active))
+        a3.metric("Passive (Resolved)", passive_count)
+
+        filter_choice = st.radio(
+            "Alert Status Filter",
+            ["ACTIVE", "PASSIVE", "ALL"],
+            horizontal=True,
+            key="alert_status_filter",
+        )
+
+        filtered = (
+            all_alerts
+            if filter_choice == "ALL"
+            else [a for a in all_alerts if a.get("status") == filter_choice]
+        )
+
+        if not filtered:
+            st.info(f"No {filter_choice.lower()} alert sessions found.")
         else:
-            st.map(
-                map_df,
-                latitude="latitude",
-                longitude="longitude",
-                zoom=5,
-                size=30,
+            adf = pd.DataFrame(filtered)
+            adf["zone"] = adf["geofence_id"].map(
+                lambda gid: zone_name_map.get(gid, f"Zone #{gid}")
+            )
+            adf["status"] = adf["status"].apply(_status_badge)
+            adf["severity"] = adf["severity"].apply(_severity_badge)
+            for ts_col in ("started_at", "last_seen_at", "ended_at"):
+                if ts_col in adf.columns:
+                    adf[ts_col] = _format_ts(adf[ts_col])
+
+            show_cols = [
+                "id",
+                "callsign",
+                "icao24",
+                "zone",
+                "status",
+                "severity",
+                "started_at",
+                "last_seen_at",
+                "ended_at",
+            ]
+            st.dataframe(
+                adf[[c for c in show_cols if c in adf.columns]],
+                use_container_width=True,
+                hide_index=True,
             )
 
-        st.subheader("Aircraft Data")
-        st.dataframe(df, use_container_width=True, hide_index=True)
+    with tab_zones:
+        if not geofences:
+            st.info("Bu yetki seviyesinde görüntülenebilen aktif bölge yok.")
+        else:
+            zdf = pd.DataFrame(geofences)
+            show_cols = [
+                "id",
+                "name",
+                "zone_type",
+                "required_clearance_level",
+                "min_altitude",
+                "max_altitude",
+                "is_active",
+            ]
+            st.dataframe(
+                zdf[[c for c in show_cols if c in zdf.columns]],
+                use_container_width=True,
+                hide_index=True,
+            )
 
-    show_aircraft()
+    st.caption("Live fallback telemetry source: [adsb.fi](https://adsb.fi)")
+
+
+def aircraft_page():
+    token = st.session_state.get("token") or st.session_state.get("access_token")
+    if not token:
+        st.error("Oturum anahtarı bulunamadı. Lütfen tekrar giriş yap.")
+        return
+
+    if "tracking" not in st.session_state:
+        st.session_state["tracking"] = False
+
+    st.title("Tactical Airspace - Aircraft Tracking")
+    st.caption("Live aircraft tracking, 3D geofencing & alert lifecycle monitoring")
+
+    mock_mode = st.toggle(
+        "Simulation Mode (mock=true — Test Uçaklarını Ekle)",
+        value=False,
+        key="mock_mode_toggle",
+    )
+
+    col_start, col_stop, col_refresh = st.columns([2, 2, 1])
+    if col_start.button("▶ START", use_container_width=True):
+        st.session_state["tracking"] = True
+        _load_geofences(token, force=True)
+    if col_stop.button("■ STOP", use_container_width=True):
+        st.session_state["tracking"] = False
+    if col_refresh.button("🔄 Refresh", use_container_width=True):
+        _load_geofences(token, force=True)
+        st.rerun()
+
+    if st.session_state["tracking"]:
+        mode_label = "Simulation + Live" if mock_mode else "Live Only"
+        st.success(f"Tracking Active ({mode_label}) - Updating every 10 seconds")
+        _render_live_dashboard(token, mock_mode)
+    else:
+        st.info("Tracking stopped. Press **▶ START** to begin live monitoring.")
