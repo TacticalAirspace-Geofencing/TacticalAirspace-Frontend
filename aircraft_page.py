@@ -233,7 +233,7 @@ def _build_map(airplanes: list, geofences: list) -> pdk.Deck:
 
 
 @st.fragment(run_every=10)
-def _render_live_dashboard(token: str, mock_mode: bool):
+def _render_live_dashboard(token: str, mock_mode: bool, sound_enabled: bool):
     geofences = _load_geofences(token)
     airplanes = get_airplanes(token, mock=mock_mode)
     all_alerts = get_alerts(token)
@@ -242,6 +242,19 @@ def _render_live_dashboard(token: str, mock_mode: bool):
     active_alerts = [a for a in all_alerts if a.get("status") == "ACTIVE"]
     critical_active = [a for a in active_alerts if a.get("severity") == "CRITICAL"]
 
+    seen_ids = st.session_state.setdefault("seen_alert_ids", set())
+    current_active_ids = {a["id"] for a in active_alerts if "id" in a}
+    new_alerts = [a for a in active_alerts if a.get("id") not in seen_ids]
+
+    if new_alerts and sound_enabled:
+        has_new_critical = any(a.get("severity") == "CRITICAL" for a in new_alerts)
+        st.audio(
+            _generate_alert_beep(critical=has_new_critical),
+            format="audio/wav",
+            autoplay=True,
+        )
+    # Sadece ekranda gördüklerini işaretle; sonradan tekrar ACTIVE düşen yeni ID'ler yeniden öter
+    seen_ids.update(current_active_ids)
     # Üst alarm bandı
     if critical_active:
         st.error(
@@ -383,15 +396,24 @@ def aircraft_page():
     st.title("Tactical Airspace - Aircraft Tracking")
     st.caption("Live aircraft tracking, 3D geofencing & alert lifecycle monitoring")
 
-    mock_mode = st.toggle(
-        "Simulation Mode (mock=true — Test Uçaklarını Ekle)",
-        value=False,
-        key="mock_mode_toggle",
-    )
+    col_mock, col_sound = st.columns([3, 1])
+    with col_mock:
+        mock_mode = st.toggle(
+            "Simulation Mode (mock=true — Test Uçaklarını Ekle)",
+            value=False,
+            key="mock_mode_toggle",
+        )
+    with col_sound:
+        sound_enabled = st.toggle(
+            "🔊 Sound Alert",
+            value=False,
+            key="sound_alert_toggle",
+        )
 
     col_start, col_stop, col_refresh = st.columns([2, 2, 1])
     if col_start.button("▶ START", use_container_width=True):
         st.session_state["tracking"] = True
+        st.session_state["seen_alert_ids"] = set()
         _load_geofences(token, force=True)
     if col_stop.button("■ STOP", use_container_width=True):
         st.session_state["tracking"] = False
@@ -402,6 +424,6 @@ def aircraft_page():
     if st.session_state["tracking"]:
         mode_label = "Simulation + Live" if mock_mode else "Live Only"
         st.success(f"Tracking Active ({mode_label}) - Updating every 10 seconds")
-        _render_live_dashboard(token, mock_mode)
+        _render_live_dashboard(token, mock_mode, sound_enabled)
     else:
         st.info("Tracking stopped. Press **▶ START** to begin live monitoring.")
