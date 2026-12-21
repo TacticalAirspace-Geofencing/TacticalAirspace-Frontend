@@ -192,7 +192,7 @@ def _build_map(airplanes: list, geofences: list) -> pdk.Deck:
     return pdk.Deck(
         layers=layers,
         initial_view_state=view_state,
-        map_style=None,
+        map_style="https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
         tooltip=tooltip,
     )
 
